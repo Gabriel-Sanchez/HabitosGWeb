@@ -13,10 +13,15 @@ class TiposHabitos(models.Model):
     
 
 class Tag(models.Model):
-    nombre = models.CharField(max_length=50, unique=True)
+    nombre = models.CharField(max_length=50)
     descripcion = models.CharField(max_length=200, blank=True, null=True)
     color = models.CharField(max_length=7, default='#CCCCCC')
     fk_user = models.ForeignKey(User, on_delete=models.CASCADE, related_name='user_tags', null=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(fields=['fk_user', 'nombre'], name='unique_tag_per_user')
+        ]
     
     def __str__(self):
         return self.nombre
@@ -63,22 +68,40 @@ class Habito(models.Model):
     reminder_minuto = models.IntegerField(null=True, blank=True, default=None)
     reminder_enabled = models.BooleanField(default=False)
     checker_time = models.IntegerField(default=0)
-    
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['fk_user', 'archivado', 'orden_n'], name='habito_user_arch_orden_idx'),
+        ]
+
     def __str__(self):
         return self.nombre + '-' + str(self.numero) 
-    
-    def racha_dias(self):
-        fechas_ordenadas = self.listHabitoHistorial.all().order_by('-fecha_inicio')
-        if not fechas_ordenadas:
+
+    def _get_dias_seleccionados_list(self):
+        dias = [
+            int(d.strip())
+            for d in (self.dias_seleccionados or '').split(',')
+            if d.strip().isdigit()
+        ]
+        return dias or [1, 2, 3, 4, 5, 6, 7]
+
+    def racha_dias(self, fechas_historial=None):
+        if fechas_historial is None:
+            fechas_historial = list(
+                self.listHabitoHistorial.all()
+                .order_by('-fecha_inicio')
+                .values_list('fecha_inicio', flat=True)
+            )
+        if not fechas_historial:
             return 0
 
-        dias_seleccionados = [int(d) for d in self.dias_seleccionados.split(',')]
-        dia_hoy = timezone.localtime(timezone.now()).date() 
-        
+        dias_seleccionados = self._get_dias_seleccionados_list()
+        dia_hoy = timezone.localtime(timezone.now()).date()
+
         # Obtener las fechas únicas locales en las que se completó el hábito
         fechas_unicas = []
-        for elemento in fechas_ordenadas:
-            fecha_local = timezone.localtime(elemento.fecha_inicio).date()
+        for fecha_dt in fechas_historial:
+            fecha_local = timezone.localtime(fecha_dt).date() if timezone.is_aware(fecha_dt) else fecha_dt.date()
             if not fechas_unicas or fechas_unicas[-1] != fecha_local:
                 fechas_unicas.append(fecha_local)
 
@@ -125,9 +148,10 @@ class Habito(models.Model):
 
         return numero_racha
  
-    def obtener_valores(self):
+    def obtener_valores(self, racha=None):
         tag_list = [{"id": tag.id, "nombre": tag.nombre, "color": tag.color} for tag in self.tags.all()]
         subtareas_list = [sub.obtener_valores() for sub in self.subtareas.all()]
+        racha_val = racha if racha is not None else self.racha_dias()
         return {
             'id': self.id,
             'type__numero': self.type.numero,
@@ -142,7 +166,7 @@ class Habito(models.Model):
             'progresion': self.progresion,
             'archivado': int(self.archivado),
             'baul': self.baul.id if self.baul else None,
-            'racha': self.racha_dias(),
+            'racha': racha_val,
             'dias_seleccionados': self.dias_seleccionados,
             'tags': tag_list,
             'subtareas': subtareas_list,
@@ -206,7 +230,13 @@ class Historial_habitos(models.Model):
     fecha_fin = models.DateTimeField()
     duracion = models.DurationField()
     duracion_descanso = models.DurationField()
-    
+
+    class Meta:
+        indexes = [
+            models.Index(fields=['fk_habito', '-fecha_inicio'], name='hist_habito_fecha_idx'),
+            models.Index(fields=['fecha_inicio'], name='hist_fecha_inicio_idx'),
+        ]
+
     def __str__(self):
         return self.fk_habito.nombre + '-' + str(self.fecha_inicio) + str(self.duracion)
     
@@ -237,7 +267,7 @@ class Historial_habitos(models.Model):
             'fecha_fin' : self.fecha_fin,
             'duracion' : self.tranformarDuracion(),
             'duracion_descanso' : self.tranformar_descanso(),
-            'fecha': self.fecha_inicio.strftime('%Y-%m-%d'),
+            'fecha': self.tranformarTimeZone(self.fecha_inicio).strftime('%Y-%m-%d'),
             'hora_fin': self.tranformarTimeZone(self.fecha_fin).time(),
             'hora_inicio': self.tranformarTimeZone(self.fecha_inicio).time(),
         }

@@ -1,170 +1,154 @@
-from django.shortcuts import render
-from habitos_app.models import Habito, Historial_habitos
-from django.http import JsonResponse
 import json
+from datetime import timedelta
+
+from django.contrib.auth.decorators import login_required
+from django.http import JsonResponse
+from django.shortcuts import get_object_or_404, render
 from django.utils import timezone
-from datetime import timedelta, datetime
 
-# Create your views here.
+from habitos_app.models import Habito, Historial_habitos
+from habitos_app.services import actualizar_estadisticas_tag, get_local_day_bounds
+from user_app.auth import api_login_required
 
 
+@login_required
 def ventana_pomodoro(request, id_habito):
-    
-    filtroObjetotHabito = Habito.objects.get(id = id_habito)
-    objetoHabito = filtroObjetotHabito.obtener_valores()
-    context = {
-        'objHabito': objetoHabito
-    }
-    return render(request, 'pomodoro_app/pomodoro.html', context)
+    filtroObjetotHabito = get_object_or_404(Habito, id=id_habito, fk_user=request.user)
+    return render(request, 'pomodoro_app/pomodoro.html', {'objHabito': filtroObjetotHabito.obtener_valores()})
 
+
+@login_required
 def ventana_stopwatch(request, id_habito):
-    
-    filtroObjetotHabito = Habito.objects.get(id = id_habito)
-    objetoHabito = filtroObjetotHabito.obtener_valores()
-    context = {
-        'objHabito': objetoHabito
-    }
-    return render(request, 'pomodoro_app/stopWatch.html', context)
+    filtroObjetotHabito = get_object_or_404(Habito, id=id_habito, fk_user=request.user)
+    return render(request, 'pomodoro_app/stopWatch.html', {'objHabito': filtroObjetotHabito.obtener_valores()})
 
+
+@api_login_required
 def set_Inicio_Habito(request):
-    
-    if request.method == 'POST':
-        datos = json.loads(request.body)
-        id_habito = int(datos['id_habito']) 
-        
-        fecha_actual_utc = timezone.now()
-        fecha_actual_date = timezone.localtime(fecha_actual_utc).date()
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Se espera una solicitud POST'}, status=405)
+    try:
+        datos = json.loads(request.body or b'{}')
+        id_habito = int(datos['id_habito'])
+        obj_habito = Habito.objects.get(id=id_habito, fk_user=request.user)
+    except Habito.DoesNotExist:
+        return JsonResponse({'error': 'Hábito no encontrado'}, status=404)
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return JsonResponse({'error': 'id_habito inválido'}, status=400)
 
-        objetoHistoralHabito = Historial_habitos.objects.filter(fecha_inicio__date=fecha_actual_date, fk_habito__id=id_habito)
+    fecha_actual_utc = timezone.now()
+    _, ini_dia, fin_dia = get_local_day_bounds()
+    qs = Historial_habitos.objects.filter(fk_habito=obj_habito, fecha_inicio__range=(ini_dia, fin_dia))
+    if not qs.exists():
+        nuevo_historial = Historial_habitos.objects.create(
+            fk_habito=obj_habito,
+            fecha_inicio=fecha_actual_utc,
+            fecha_fin=fecha_actual_utc,
+            duracion=timedelta(0),
+            duracion_descanso=timedelta(0),
+        )
+        return JsonResponse({
+            'mensaje': 'Datos recibidos correctamente',
+            'nuevo_historial': nuevo_historial.obtenerHistorialFormateado(),
+        })
+    return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
 
-        if not objetoHistoralHabito.exists():
-            
-            obj_id_habito = Habito.objects.get(id = id_habito)
-            fecha_hora_inicio = fecha_actual_utc
-            fecha_hora_fin = fecha_actual_utc
-            duracion_campo = timedelta(hours=0, minutes=0, seconds=0)
-            d_descanso = timedelta(hours=0, minutes=0, seconds=0)
-            
-            nuevo_historial = Historial_habitos.objects.create(
-                    fk_habito=obj_id_habito, 
-                    fecha_inicio=fecha_hora_inicio, 
-                    fecha_fin=fecha_hora_fin, 
-                    duracion=duracion_campo, 
-                    duracion_descanso=d_descanso, 
-                    )
-            nuevo_historial.save()
-            nuevo_historial = nuevo_historial.obtenerHistorialFormateado()
-            return JsonResponse({'mensaje': 'Datos recibidos correctamente', 'nuevo_historial': nuevo_historial})
 
-        return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
-    else:
-        return JsonResponse({'error': 'Se espera una solicitud POST'})
-    
-    
+@api_login_required
 def set_tiempo_Habito(request):
-    
-    if request.method == 'POST':
-        datos = json.loads(request.body)
-        print('Datos recibidos:', datos)
-        id_habito = int(datos['id_habito']) 
-        
-        fecha_actual_utc = timezone.now()
-        fecha_actual_date = timezone.localtime(fecha_actual_utc).date()
-        # fecha_actual = datetime.now()
-        print(id_habito)
-        
-        objetoHistoralHabito = Historial_habitos.objects.filter(fecha_inicio__date=fecha_actual_date, fk_habito__id=id_habito)
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Se espera una solicitud POST'}, status=405)
+    try:
+        datos = json.loads(request.body or b'{}')
+        id_habito = int(datos['id_habito'])
+        segundos = int(datos['tiempo_habito'])
+        obj_habito = Habito.objects.get(id=id_habito, fk_user=request.user)
+    except Habito.DoesNotExist:
+        return JsonResponse({'error': 'Hábito no encontrado'}, status=404)
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return JsonResponse({'error': 'Datos inválidos'}, status=400)
 
-        if objetoHistoralHabito.exists():
-            
-            objetoHistoralHabito = objetoHistoralHabito.first()
- 
-            fecha_hora_fin = fecha_actual_utc
-            old_duracion_campo = objetoHistoralHabito.duracion
-            new_duracion_campo= timedelta(hours=0, minutes=0, seconds=int(datos['tiempo_habito']) )
-            duracion_campo = old_duracion_campo + new_duracion_campo
-            
-            objetoHistoralHabito.fecha_fin=fecha_hora_fin
-            objetoHistoralHabito.duracion=duracion_campo 
-                    
-            objetoHistoralHabito.save()
-            objetoHistoralHabito = objetoHistoralHabito.obtenerHistorialFormateado()
-            return JsonResponse({'mensaje': 'Datos recibidos correctamente', 'nuevo_historial': objetoHistoralHabito})
-        print('Datos recibidos:', datos)
-        return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
-    else:
-        return JsonResponse({'error': 'Se espera una solicitud POST'})
-    
+    fecha_actual_utc = timezone.now()
+    fecha_actual_date, ini_dia, fin_dia = get_local_day_bounds()
+    qs = Historial_habitos.objects.filter(fk_habito=obj_habito, fecha_inicio__range=(ini_dia, fin_dia))
+    if qs.exists():
+        hist = qs.first()
+        delta = timedelta(seconds=segundos)
+        hist.fecha_fin = fecha_actual_utc
+        hist.duracion = hist.duracion + delta
+        hist.save()
+        actualizar_estadisticas_tag(obj_habito, delta, fecha_actual_date)
+        return JsonResponse({
+            'mensaje': 'Datos recibidos correctamente',
+            'nuevo_historial': hist.obtenerHistorialFormateado(),
+        })
+    return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
+
+
+@api_login_required
 def set_descanso_Habito(request):
-    
-    if request.method == 'POST':
-        datos = json.loads(request.body)
-        print('Datos recibidos:', datos)
-        id_habito = int(datos['id_habito']) 
-        
-        fecha_actual_utc = timezone.now()
-        fecha_actual_date = timezone.localtime(fecha_actual_utc).date()
-        # fecha_actual = datetime.now()
-        print(id_habito)
-        
-        objetoHistoralHabito = Historial_habitos.objects.filter(fecha_inicio__date=fecha_actual_date, fk_habito__id=id_habito)
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Se espera una solicitud POST'}, status=405)
+    try:
+        datos = json.loads(request.body or b'{}')
+        id_habito = int(datos['id_habito'])
+        segundos = int(datos['tiempo_descanso'])
+        obj_habito = Habito.objects.get(id=id_habito, fk_user=request.user)
+    except Habito.DoesNotExist:
+        return JsonResponse({'error': 'Hábito no encontrado'}, status=404)
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return JsonResponse({'error': 'Datos inválidos'}, status=400)
 
-        if objetoHistoralHabito.exists():
-            
-            objetoHistoralHabito = objetoHistoralHabito.first()
-            
-            fecha_hora_fin = fecha_actual_utc
-            old_d_descanso = objetoHistoralHabito.duracion_descanso 
-            new_d_descanso = timedelta(hours=0, minutes=0, seconds=int(datos['tiempo_descanso']) )
-            d_descanso = old_d_descanso + new_d_descanso
-            
-            objetoHistoralHabito.fecha_fin=fecha_hora_fin
-            objetoHistoralHabito.duracion_descanso=d_descanso 
-                    
-            objetoHistoralHabito.save()
-            objetoHistoralHabito = objetoHistoralHabito.obtenerHistorialFormateado()
-            
-            return JsonResponse({'mensaje': 'Datos recibidos correctamente', 'nuevo_historial': objetoHistoralHabito})
-        print('Datos recibidos:', datos)
-       
-        return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
-    else:
-        return JsonResponse({'error': 'Se espera una solicitud POST'})
-    
+    fecha_actual_utc = timezone.now()
+    _, ini_dia, fin_dia = get_local_day_bounds()
+    qs = Historial_habitos.objects.filter(fk_habito=obj_habito, fecha_inicio__range=(ini_dia, fin_dia))
+    if qs.exists():
+        hist = qs.first()
+        hist.fecha_fin = fecha_actual_utc
+        hist.duracion_descanso = hist.duracion_descanso + timedelta(seconds=segundos)
+        hist.save()
+        return JsonResponse({
+            'mensaje': 'Datos recibidos correctamente',
+            'nuevo_historial': hist.obtenerHistorialFormateado(),
+        })
+    return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
+
+
+@api_login_required
 def set_fin_Habito(request):
-    
-    if request.method == 'POST':
-        datos = json.loads(request.body)
-        print('Datos recibidos:', datos)
-        id_habito = int(datos['id_habito']) 
-        
-        fecha_actual_utc = timezone.now()
-        fecha_actual_date = timezone.localtime(fecha_actual_utc).date()
-        print(id_habito)
-        
-        objetoHistoralHabito = Historial_habitos.objects.filter(fecha_inicio__date=fecha_actual_date, fk_habito__id=id_habito)
+    if request.method != 'POST':
+        return JsonResponse({'error': 'Se espera una solicitud POST'}, status=405)
+    try:
+        datos = json.loads(request.body or b'{}')
+        id_habito = int(datos['id_habito'])
+        obj_habito = Habito.objects.get(id=id_habito, fk_user=request.user)
+    except Habito.DoesNotExist:
+        return JsonResponse({'error': 'Hábito no encontrado'}, status=404)
+    except (KeyError, ValueError, TypeError, json.JSONDecodeError):
+        return JsonResponse({'error': 'id_habito inválido'}, status=400)
 
-        if objetoHistoralHabito.exists():
-            objetoHistoralHabito = objetoHistoralHabito.first()
-            fecha_hora_fin = fecha_actual_utc
-            objetoHistoralHabito.fecha_fin = fecha_hora_fin 
-            objetoHistoralHabito.save()
-            objetoHistoralHabito = objetoHistoralHabito.obtenerHistorialFormateado()
-            return JsonResponse({'mensaje': 'Datos recibidos correctamente', 'nuevo_historial': objetoHistoralHabito})
-        else:
-            try:
-                obj_id_habito = Habito.objects.get(id=id_habito)
-                duracion_calc = timedelta(minutes=obj_id_habito.work_time * obj_id_habito.count) if obj_id_habito.work_time else timedelta(0)
-                nuevo_historial = Historial_habitos.objects.create(
-                    fk_habito=obj_id_habito,
-                    fecha_inicio=fecha_actual_utc - duracion_calc,
-                    fecha_fin=fecha_actual_utc,
-                    duracion=duracion_calc,
-                    duracion_descanso=timedelta(0),
-                )
-                return JsonResponse({'mensaje': 'Datos recibidos correctamente', 'nuevo_historial': nuevo_historial.obtenerHistorialFormateado()})
-            except Exception:
-                return JsonResponse({'mensaje': 'Datos recibidos correctamente'})
-    else:
-        return JsonResponse({'error': 'Se espera una solicitud POST'})
-    
+    fecha_actual_utc = timezone.now()
+    fecha_actual_date, ini_dia, fin_dia = get_local_day_bounds()
+    qs = Historial_habitos.objects.filter(fk_habito=obj_habito, fecha_inicio__range=(ini_dia, fin_dia))
+    if qs.exists():
+        hist = qs.first()
+        hist.fecha_fin = fecha_actual_utc
+        hist.save()
+        return JsonResponse({
+            'mensaje': 'Datos recibidos correctamente',
+            'nuevo_historial': hist.obtenerHistorialFormateado(),
+        })
+
+    duracion_calc = timedelta(minutes=obj_habito.work_time * obj_habito.count) if obj_habito.work_time else timedelta(0)
+    nuevo_historial = Historial_habitos.objects.create(
+        fk_habito=obj_habito,
+        fecha_inicio=fecha_actual_utc - duracion_calc,
+        fecha_fin=fecha_actual_utc,
+        duracion=duracion_calc,
+        duracion_descanso=timedelta(0),
+    )
+    actualizar_estadisticas_tag(obj_habito, duracion_calc, fecha_actual_date)
+    return JsonResponse({
+        'mensaje': 'Datos recibidos correctamente',
+        'nuevo_historial': nuevo_historial.obtenerHistorialFormateado(),
+    })
